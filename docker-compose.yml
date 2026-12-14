@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:16
+    container_name: veredicto-db
+    environment:
+      POSTGRES_USER: veredicto
+      POSTGRES_PASSWORD: veredicto
+      POSTGRES_DB: veredicto
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U veredicto -d veredicto"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
