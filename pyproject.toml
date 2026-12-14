@@ -5,10 +5,16 @@ description = "AI claims triage assistant for auto insurance, with a human analy
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "anthropic>=2.20",
     "psycopg[binary]>=3.2",
+    "pydantic>=2.7",
     "python-dotenv>=1.0",
+    "rich>=13.0",
     "faker>=30.0",
 ]
+
+[project.scripts]
+veredicto = "veredicto.cli:main"
 
 [project.optional-dependencies]
 dev = [
@@ -32,3 +38,4 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
