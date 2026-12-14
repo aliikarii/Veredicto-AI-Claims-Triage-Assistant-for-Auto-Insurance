@@ -397,7 +397,12 @@ def build_pending_claims(
         if p.start_date <= TODAY - timedelta(days=90)
         and claims_last_year(history, p.customer_id) < 2
     ]
-    brand_new = [p for p in active if p.start_date >= TODAY - timedelta(days=45)]
+    policy_counts = Counter(p.customer_id for p in policies)
+    brand_new = [
+        p
+        for p in active
+        if p.start_date >= TODAY - timedelta(days=45) and policy_counts[p.customer_id] == 1
+    ]
     lapsed = [
         p
         for p in policies
