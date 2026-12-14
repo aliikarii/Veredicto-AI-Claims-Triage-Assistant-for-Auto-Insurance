@@ -8,13 +8,13 @@ An analyst opening a claim has to read free text, look up the policy and the cus
 
 ## Demo
 
-<!-- TODO: add a GIF or video of `veredicto triage` here. -->
+<!-- TODO: add a GIF or video of the Streamlit view (`streamlit run ui/app.py`) here. -->
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A[Analyst] -->|veredicto triage| CLI[CLI]
+    A[Analyst] -->|terminal or browser| CLI[CLI / Streamlit]
     CLI --> AG[Agent loop<br/>Claude tool calling]
     AG --> T1[get_policy]
     AG --> T2[get_claim_history]
@@ -36,7 +36,7 @@ You need Python 3.11+, Docker, and an Anthropic API key (or `ant auth login`).
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,ui]"
 cp .env.example .env            # then set ANTHROPIC_API_KEY
 docker compose up -d            # PostgreSQL 16, schema applied on first start
 python db/seed.py               # 200 customers, 400 historical claims, pending claims; all invented
@@ -46,6 +46,7 @@ python db/seed.py               # 200 customers, 400 historical claims, pending 
 veredicto queue                 # claims waiting for an analyst
 veredicto triage 401            # run the agent on one claim, then approve, reject or send to review
 veredicto stats                 # average cost and latency per model
+streamlit run ui/app.py         # the same flow in the browser
 pytest                          # unit tests, no API calls
 ```
 
@@ -102,4 +103,4 @@ In CI the evals run only by hand (Actions → CI → Run workflow) and need the 
 - Fraud thresholds (30 days, 80%, 3 claims) are fixed constants, not tuned on real data.
 - `get_policy` only returns the customer's current policy.
 - Drafts are saved but never sent to the customer.
-- The only interface is the terminal; a Streamlit view is a possible addition.
+- The web view is a thin Streamlit layer for one analyst on localhost; it has no login and is not meant to be deployed with a shared API key.
