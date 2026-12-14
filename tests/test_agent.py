@@ -1,6 +1,7 @@
 import copy
 import json
 from datetime import timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -104,6 +105,40 @@ class TestTriageClaim:
         tool_results = client.requests[1][-1]["content"]
         assert [r["tool_use_id"] for r in tool_results] == ["t1", "t2"]
         assert "TEST-AGENT" in tool_results[0]["content"]
+
+    def test_logs_the_run_with_cost(self, db_conn, clean_claim, monkeypatch):
+        monkeypatch.setattr("veredicto.config.ANTHROPIC_MODEL", "claude-sonnet-5-5")
+        claim_id, customer_id = clean_claim["claim_id"], clean_claim["customer_id"]
+
+        run = triage_claim(
+            claim_id, client=FakeClient(happy_path(claim_id, customer_id)), conn=db_conn
+        )
+
+        row = db_conn.execute("SELECT * FROM llm_usage WHERE claim_id = %s", (claim_id,)).fetchone()
+        assert (row["input_tokens"], row["output_tokens"]) == (3000, 600)
+        assert (row["model_calls"], row["tool_calls"], row["succeeded"]) == (3, 3, True)
+        assert row["latency_ms"] == run.latency_ms
+        assert run.cost_usd == row["cost_usd"] == Decimal("0.012000")
+
+    def test_failed_runs_are_logged_too(self, db_conn, clean_claim):
+        client = FakeClient([response(stop_reason="refusal")])
+        with pytest.raises(AgentError):
+            triage_claim(clean_claim["claim_id"], client=client, conn=db_conn)
+
+        row = db_conn.execute(
+            "SELECT * FROM llm_usage WHERE claim_id = %s", (clean_claim["claim_id"],)
+        ).fetchone()
+        assert (row["model_calls"], row["succeeded"]) == (1, False)
+
+    def test_no_model_call_means_nothing_to_log(self, db_conn, clean_claim):
+        claim_id = clean_claim["claim_id"]
+        db_conn.execute("UPDATE claims SET status = 'approved' WHERE id = %s", (claim_id,))
+        with pytest.raises(ValueError):
+            triage_claim(claim_id, client=FakeClient([]), conn=db_conn)
+        count = db_conn.execute(
+            "SELECT count(*) AS n FROM llm_usage WHERE claim_id = %s", (claim_id,)
+        ).fetchone()["n"]
+        assert count == 0
 
     def test_never_changes_claim_status(self, db_conn, clean_claim):
         claim_id = clean_claim["claim_id"]
