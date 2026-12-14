@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_evals:
+        description: "Run the evals against the Anthropic API (costs money)"
+        type: boolean
+        default: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: veredicto
+          POSTGRES_PASSWORD: veredicto
+          POSTGRES_DB: veredicto
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U veredicto -d veredicto"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest -q
+
+  evals:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_evals
+    needs: test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: veredicto
+          POSTGRES_PASSWORD: veredicto
+          POSTGRES_DB: veredicto
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U veredicto -d veredicto"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e .
+      - run: PGPASSWORD=veredicto psql -h localhost -U veredicto -d veredicto -f db/schema.sql
+      - run: python evals/run_evals.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-results
+          path: evals/results/
