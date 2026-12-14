@@ -3,7 +3,8 @@
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from typing import Any
 
 import anthropic
@@ -15,6 +16,7 @@ from veredicto.claims import get_open_claim
 from veredicto.prompts import SYSTEM_PROMPT, claim_message
 from veredicto.schemas import TriageResult
 from veredicto.tools import check_fraud_signals, draft_response, get_claim_history, get_policy
+from veredicto.usage_log import Usage, log_usage
 
 TOOL_FUNCTIONS: dict[str, Callable[..., dict]] = {
     "get_policy": get_policy,
@@ -122,8 +124,10 @@ class TriageRun:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
+    model_calls: int = 0
     tool_calls: int = 0
     latency_ms: int = 0
+    cost_usd: Decimal | None = None
 
 
 def apply_guardrails(
@@ -190,21 +194,37 @@ def triage_claim(
     client: Any = None,
     conn: psycopg.Connection | None = None,
 ) -> TriageRun:
-    """Run the agent on one open claim and return a validated, guardrailed recommendation."""
+    """Run the agent on one open claim and return a validated, guardrailed recommendation.
+
+    Every run is logged in llm_usage, including the ones that fail after calling the model.
+    """
     client = client or anthropic.Anthropic()
     claim = get_open_claim(claim_id, conn=conn)
-    messages: list = [{"role": "user", "content": claim_message(claim)}]
-    usage = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}
-    tool_calls = 0
-    last_draft: tuple[dict, dict] | None = None
+    usage = Usage()
     started = time.perf_counter()
+    succeeded = False
+    try:
+        run = run_agent(claim, client, conn, usage)
+        succeeded = True
+    finally:
+        latency_ms = round((time.perf_counter() - started) * 1000)
+        cost = None
+        if usage.model_calls:
+            cost = log_usage(
+                claim_id, config.ANTHROPIC_MODEL, usage, latency_ms, succeeded, conn=conn
+            )
+    return replace(run, latency_ms=latency_ms, cost_usd=cost)
+
+
+def run_agent(claim: dict, client: Any, conn: psycopg.Connection | None, usage: Usage) -> TriageRun:
+    """The tool-calling loop. Adds the tokens of every model call to `usage`."""
+    claim_id = claim["id"]
+    messages: list = [{"role": "user", "content": claim_message(claim)}]
+    last_draft: tuple[dict, dict] | None = None
 
     for _ in range(config.MAX_AGENT_TURNS):
         response = call_model(client, messages)
-        usage["input"] += response.usage.input_tokens
-        usage["output"] += response.usage.output_tokens
-        usage["cache_read"] += response.usage.cache_read_input_tokens or 0
-        usage["cache_creation"] += response.usage.cache_creation_input_tokens or 0
+        usage.add_response(response.usage)
 
         if response.stop_reason == "refusal":
             raise AgentError(f"The model declined to triage claim {claim_id}.")
@@ -219,7 +239,7 @@ def triage_claim(
         for block in response.content:
             if block.type != "tool_use":
                 continue
-            tool_calls += 1
+            usage.tool_calls += 1
             tool_result, output = run_tool(block, conn)
             results.append(tool_result)
             if block.name == "draft_response" and output is not None:
@@ -253,10 +273,10 @@ def triage_claim(
         fraud_check=fraud_check,
         draft_id=draft["id"],
         guardrail_notes=notes,
-        input_tokens=usage["input"],
-        output_tokens=usage["output"],
-        cache_read_tokens=usage["cache_read"],
-        cache_creation_tokens=usage["cache_creation"],
-        tool_calls=tool_calls,
-        latency_ms=round((time.perf_counter() - started) * 1000),
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cache_read_tokens=usage.cache_read_tokens,
+        cache_creation_tokens=usage.cache_creation_tokens,
+        model_calls=usage.model_calls,
+        tool_calls=usage.tool_calls,
     )

@@ -168,7 +168,8 @@ def apply_schema(conn) -> None:
 
 def reset_tables(conn) -> None:
     conn.execute(
-        "TRUNCATE claim_drafts, claims, vehicles, policies, customers RESTART IDENTITY CASCADE"
+        "TRUNCATE llm_usage, claim_drafts, claims, vehicles, policies, customers "
+        "RESTART IDENTITY CASCADE"
     )
 
 

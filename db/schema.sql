@@ -62,3 +62,23 @@ CREATE INDEX IF NOT EXISTS idx_vehicles_policy ON vehicles (policy_id);
 CREATE INDEX IF NOT EXISTS idx_claims_customer ON claims (customer_id);
 CREATE INDEX IF NOT EXISTS idx_claims_status ON claims (status);
 CREATE INDEX IF NOT EXISTS idx_claim_drafts_claim ON claim_drafts (claim_id);
+
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id                     SERIAL PRIMARY KEY,
+    claim_id               INTEGER       NOT NULL REFERENCES claims (id),
+    model                  TEXT          NOT NULL,
+    -- input_tokens includes the cache_read and cache_creation tokens.
+    input_tokens           INTEGER       NOT NULL,
+    cache_read_tokens      INTEGER       NOT NULL,
+    cache_creation_tokens  INTEGER       NOT NULL,
+    output_tokens          INTEGER       NOT NULL,
+    model_calls            INTEGER       NOT NULL,
+    tool_calls             INTEGER       NOT NULL,
+    latency_ms             INTEGER       NOT NULL,
+    -- NULL when the model has no entry in config.PRICES_PER_MILLION.
+    cost_usd               NUMERIC(10,6),
+    succeeded              BOOLEAN       NOT NULL,
+    created_at             TIMESTAMPTZ   NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_usage_claim ON llm_usage (claim_id);

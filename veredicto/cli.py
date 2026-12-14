@@ -2,6 +2,7 @@
 
 veredicto queue             list the claims waiting for an analyst
 veredicto triage [ID]       run the agent on a claim and record the analyst's decision
+veredicto stats             show cost and latency per model
 """
 
 import argparse
@@ -10,6 +11,7 @@ import os
 import sys
 
 import anthropic
+import psycopg
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, IntPrompt, Prompt
@@ -17,6 +19,7 @@ from rich.table import Table
 
 from veredicto.agent import AgentError, TriageRun, triage_claim
 from veredicto.claims import list_open_claims, record_decision
+from veredicto.usage_log import usage_stats
 
 console = Console()
 
@@ -81,9 +84,11 @@ def show_run(run: TriageRun) -> None:
         console.print(f"[magenta]Guardrail:[/] {note}")
 
     console.print(Panel(result.draft_response, title=f"Draft reply #{run.draft_id} (not sent)"))
+    cost = f"${run.cost_usd:.4f}" if run.cost_usd is not None else "cost unknown"
     console.print(
-        f"[dim]{run.model} · {run.input_tokens:,} input / {run.output_tokens:,} output tokens "
-        f"· {run.tool_calls} tool calls · {run.latency_ms / 1000:.1f} s[/]"
+        f"[dim]{run.model} · {run.input_tokens:,} input tokens ({run.cache_read_tokens:,} "
+        f"cached) · {run.output_tokens:,} output · {run.tool_calls} tool calls · "
+        f"{run.latency_ms / 1000:.1f} s · {cost}[/]"
     )
 
 
@@ -109,6 +114,45 @@ def ask_decision(run: TriageRun, analyst: str) -> None:
         approved_draft_id=run.draft_id if approve_draft else None,
     )
     console.print(f"[bold]Claim {run.claim_id} is now {status}[/], reviewed by {analyst}.")
+
+
+def show_stats() -> int:
+    try:
+        rows = usage_stats()
+    except psycopg.errors.UndefinedTable:
+        console.print("[red]The llm_usage table is missing. Apply db/schema.sql first.[/]")
+        return 1
+    if not rows:
+        console.print("No runs logged yet. Run `veredicto triage` first.")
+        return 0
+
+    table = Table(title="Usage by model")
+    for name in ("Model", "Runs", "Failed", "Cost / claim", "Cost / run", "Total cost"):
+        table.add_column(name, justify="left" if name == "Model" else "right")
+    for name in ("Avg latency", "p95 latency", "Avg in / out tokens", "Tool calls", "Cache hits"):
+        table.add_column(name, justify="right")
+    for row in rows:
+        table.add_row(
+            row["model"],
+            str(row["runs"]),
+            str(row["failed_runs"]),
+            money(row["cost_per_claim"]),
+            money(row["avg_cost_per_run"]),
+            money(row["total_cost"]),
+            f"{row['avg_latency_ms'] / 1000:.1f} s",
+            f"{row['p95_latency_ms'] / 1000:.1f} s",
+            f"{row['avg_input_tokens']:,.0f} / {row['avg_output_tokens']:,.0f}",
+            f"{row['avg_tool_calls']:.1f}",
+            f"{(row['cache_hit_ratio'] or 0):.0%}",
+        )
+    console.print(table)
+    if any(row["unpriced_runs"] for row in rows):
+        console.print("[yellow]Some runs have no price in config.PRICES_PER_MILLION.[/]")
+    return 0
+
+
+def money(value) -> str:
+    return f"${value:.4f}" if value is not None else "n/a"
 
 
 def triage(claim_id: int | None, analyst: str) -> int:
@@ -150,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("queue", help="List the claims waiting for an analyst.")
+    commands.add_parser("stats", help="Show cost and latency per model.")
     triage_parser = commands.add_parser("triage", help="Triage one claim.")
     triage_parser.add_argument("claim_id", type=int, nargs="?")
 
@@ -157,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "queue":
         show_queue()
         return 0
+    if args.command == "stats":
+        return show_stats()
     return triage(getattr(args, "claim_id", None), args.analyst)
 
 
